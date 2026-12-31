@@ -106,18 +106,20 @@
   }
 
   function seedArtisticOpening() {
-    // High-momentum opposing turbulent jets create immediate silky Navier-Stokes curl vortices!
+    // Sweeping calligraphic Navier-Stokes jets + warm-up solver steps so frame 0 is immediately lush
     const strokes = [
-      { x: 0.22, y: 0.45, dx: 240, dy: 95, c: 0 },
-      { x: 0.78, y: 0.55, dx: -240, dy: -95, c: 1 },
-      { x: 0.46, y: 0.22, dx: 120, dy: 210, c: 2 },
-      { x: 0.54, y: 0.78, dx: -120, dy: -210, c: 3 },
-      { x: 0.34, y: 0.68, dx: 190, dy: -150, c: 0 },
-      { x: 0.66, y: 0.32, dx: -190, dy: 150, c: 2 },
+      { x: 0.18, y: 0.48, dx: 420, dy: 165, c: 0 },
+      { x: 0.82, y: 0.52, dx: -420, dy: -165, c: 1 },
+      { x: 0.42, y: 0.20, dx: 210, dy: 340, c: 2 },
+      { x: 0.58, y: 0.80, dx: -210, dy: -340, c: 3 },
+      { x: 0.30, y: 0.72, dx: 310, dy: -220, c: 0 },
+      { x: 0.70, y: 0.28, dx: -310, dy: 220, c: 2 },
+      { x: 0.50, y: 0.50, dx: 260, dy: 180, c: 1 },
     ];
     strokes.forEach((s) => {
-      fluid.splat(s.x, s.y, s.dx, s.dy, fluid.pickPaletteColor(s.c), 1.4);
+      fluid.splat(s.x, s.y, s.dx, s.dy, fluid.pickPaletteColor(s.c), 1.85);
     });
+    fluid.warmUp(14);
   }
 
   function getNormCoords(e) {
@@ -170,8 +172,9 @@
   dom.fluidCanvas.addEventListener("pointerup", () => { pointerDown = false; });
   dom.fluidCanvas.addEventListener("pointercancel", () => { pointerDown = false; });
 
-  // Export PNG Artwork
+  // Export PNG Artwork (re-render display pass first so preserveDrawingBuffer:false captures full pixels)
   function saveArtworkPng() {
+    fluid.renderDisplay();
     const link = document.createElement("a");
     link.download = `kineta-${fluid.worldKey}-${Date.now()}.png`;
     link.href = dom.fluidCanvas.toDataURL("image/png");
@@ -385,8 +388,11 @@
     window.requestAnimationFrame(loop);
   }
 
-  // Boot
-  resizeOverlay();
+  // Boot (single clean resize + immediate calligraphic warm-up so frame 0 is lush)
+  const dprBoot = Math.min(window.devicePixelRatio || 1, 1.5);
+  dom.markerCanvas.width = Math.floor(window.innerWidth * dprBoot);
+  dom.markerCanvas.height = Math.floor(window.innerHeight * dprBoot);
+  markerCtx.setTransform(dprBoot, 0, 0, dprBoot, 0, 0);
   setWorld("gold");
   window.requestAnimationFrame(loop);
 })();

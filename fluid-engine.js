@@ -394,49 +394,143 @@
   class KinetaFluid {
     constructor(canvas) {
       this.canvas = canvas;
-      const params = {
-        alpha: false,
-        depth: false,
-        stencil: false,
-        antialias: false,
-        preserveDrawingBuffer: true,
-      };
-      this.gl = canvas.getContext("webgl2", params) || canvas.getContext("webgl", params);
-      if (!this.gl) throw new Error("WebGL tidak tersedia di browser ini.");
-
-      const gl = this.gl;
-      this.isWebGL2 = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext;
-
-      // Enable half-float / float FBO rendering with linear filtering when available
-      if (this.isWebGL2) {
-        gl.getExtension("EXT_color_buffer_float");
-        this.halfFloatTexType = gl.HALF_FLOAT;
-        this.supportLinear = Boolean(gl.getExtension("OES_texture_float_linear"));
-        this.rgbaFormat = { internalFormat: gl.RGBA16F, format: gl.RGBA };
-        this.rgFormat = { internalFormat: gl.RG16F, format: gl.RG };
-        this.rFormat = { internalFormat: gl.R16F, format: gl.RED };
-      } else {
-        const halfFloat = gl.getExtension("OES_texture_half_float");
-        this.supportLinear = Boolean(gl.getExtension("OES_texture_half_float_linear"));
-        this.halfFloatTexType = halfFloat ? halfFloat.HALF_FLOAT_OES : gl.UNSIGNED_BYTE;
-        this.rgbaFormat = { internalFormat: gl.RGBA, format: gl.RGBA };
-        this.rgFormat = { internalFormat: gl.RGBA, format: gl.RGBA };
-        this.rFormat = { internalFormat: gl.RGBA, format: gl.RGBA };
-      }
-
+      this.isFallback2D = false;
+      this.ctx2d = null;
+      this._particles2d = [];
+      this._obstacles2d = [];
       this.worldKey = "gold";
       this.world = MATERIAL_WORLDS.gold;
       this.curlStrength = 38;
       this.velocityDissipation = 0.986;
       this.dyeDissipation = this.world.dissipation;
-      this.splatRadius = 0.0012;
+      this.splatRadius = 0.0014;
       this.vortices = [];
+      this.simRes = 144;
+      this.dyeRes = 560;
+      this._fbos = [];
 
-      this._initGeometry();
-      this._initPrograms();
-      this.simRes = 160;
-      this.dyeRes = 640;
+      const params = {
+        alpha: false,
+        depth: false,
+        stencil: false,
+        antialias: false,
+        preserveDrawingBuffer: false,
+        powerPreference: "high-performance",
+      };
+
+      try {
+        this.gl = canvas.getContext("webgl2", params) || canvas.getContext("webgl", params);
+      } catch (_) {
+        this.gl = null;
+      }
+
+      if (!this.gl || !this._initWebGLFormats()) {
+        this._initFallback2D();
+      } else {
+        try {
+          this._initGeometry();
+          this._initPrograms();
+          this.resize(window.innerWidth, window.innerHeight);
+          this.canvas.addEventListener("webglcontextlost", (e) => {
+            e.preventDefault();
+            this._initFallback2D();
+          });
+        } catch (_) {
+          this._initFallback2D();
+        }
+      }
+    }
+
+    _testRenderableFormat(internalFormat, format, type) {
+      const gl = this.gl;
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      try {
+        gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, 4, 4, 0, format, type, null);
+      } catch (_) {
+        gl.deleteTexture(tex);
+        return false;
+      }
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      return status === gl.FRAMEBUFFER_COMPLETE;
+    }
+
+    _initWebGLFormats() {
+      const gl = this.gl;
+      this.isWebGL2 = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext;
+
+      if (this.isWebGL2) {
+        gl.getExtension("EXT_color_buffer_float");
+        gl.getExtension("EXT_color_buffer_half_float");
+        this.halfFloatTexType = gl.HALF_FLOAT;
+        this.supportLinear = Boolean(gl.getExtension("OES_texture_float_linear")) || true;
+
+        if (!this._testRenderableFormat(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)) {
+          return false;
+        }
+        this.rgbaFormat = { internalFormat: gl.RGBA16F, format: gl.RGBA };
+        this.rgFormat = this._testRenderableFormat(gl.RG16F, gl.RG, gl.HALF_FLOAT)
+          ? { internalFormat: gl.RG16F, format: gl.RG }
+          : this.rgbaFormat;
+        this.rFormat = this._testRenderableFormat(gl.R16F, gl.RED, gl.HALF_FLOAT)
+          ? { internalFormat: gl.R16F, format: gl.RED }
+          : this.rgbaFormat;
+        return true;
+      }
+
+      const halfFloat = gl.getExtension("OES_texture_half_float");
+      if (!halfFloat) return false;
+      gl.getExtension("EXT_color_buffer_half_float");
+      this.supportLinear = Boolean(gl.getExtension("OES_texture_half_float_linear"));
+      this.halfFloatTexType = halfFloat.HALF_FLOAT_OES;
+      if (!this._testRenderableFormat(gl.RGBA, gl.RGBA, this.halfFloatTexType)) {
+        return false;
+      }
+      this.rgbaFormat = { internalFormat: gl.RGBA, format: gl.RGBA };
+      this.rgFormat = this.rgbaFormat;
+      this.rFormat = this.rgbaFormat;
+      return true;
+    }
+
+    _initFallback2D() {
+      this.isFallback2D = true;
+      this.gl = null;
+      let ctx = null;
+      try {
+        ctx = this.canvas.getContext("2d");
+      } catch (_) {
+        ctx = null;
+      }
+      if (!ctx && this.canvas.parentNode) {
+        const fresh = document.createElement("canvas");
+        fresh.id = this.canvas.id;
+        fresh.className = this.canvas.className;
+        this.canvas.parentNode.replaceChild(fresh, this.canvas);
+        this.canvas = fresh;
+        ctx = fresh.getContext("2d");
+      }
+      this.ctx2d = ctx;
       this.resize(window.innerWidth, window.innerHeight);
+    }
+
+    _destroyAllFBOs() {
+      if (!this.gl || !this._fbos.length) return;
+      const gl = this.gl;
+      for (let i = 0; i < this._fbos.length; i++) {
+        gl.deleteFramebuffer(this._fbos[i].fbo);
+        gl.deleteTexture(this._fbos[i].texture);
+      }
+      this._fbos = [];
     }
 
     _compile(type, src) {
@@ -516,7 +610,7 @@
       gl.viewport(0, 0, w, h);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
-      return {
+      const entry = {
         texture,
         fbo,
         width: w,
@@ -529,6 +623,8 @@
           return id;
         },
       };
+      this._fbos.push(entry);
+      return entry;
     }
 
     _createDoubleFBO(w, h, fmt, filter) {
@@ -562,13 +658,23 @@
     }
 
     resize(cssW, cssH) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.35);
       const w = Math.max(300, Math.floor(cssW * dpr));
       const h = Math.max(300, Math.floor(cssH * dpr));
       this.canvas.width = w;
       this.canvas.height = h;
       this.aspectRatio = w / h;
 
+      if (this.isFallback2D) {
+        if (this.ctx2d) {
+          const [br, bg, bb] = this.world.bg;
+          this.ctx2d.fillStyle = `rgb(${Math.round(br * 255)},${Math.round(bg * 255)},${Math.round(bb * 255)})`;
+          this.ctx2d.fillRect(0, 0, w, h);
+        }
+        return;
+      }
+
+      this._destroyAllFBOs();
       const simW = Math.round(this.simRes * Math.max(1, this.aspectRatio));
       const simH = Math.round(this.simRes / Math.min(1, this.aspectRatio));
       const dyeW = Math.round(this.dyeRes * Math.max(1, this.aspectRatio));
@@ -597,9 +703,24 @@
     }
 
     splat(nx, ny, dx, dy, color = null, radiusScale = 1.0) {
+      const col = color || this.pickPaletteColor();
+      if (this.isFallback2D) {
+        for (let i = 0; i < 6; i++) {
+          this._particles2d.push({
+            x: nx * this.canvas.width,
+            y: (1 - ny) * this.canvas.height,
+            vx: dx * 0.045 + (Math.random() - 0.5) * 2.4,
+            vy: -dy * 0.045 + (Math.random() - 0.5) * 2.4,
+            r: (14 + Math.random() * 18) * radiusScale,
+            col,
+            life: 1.0,
+          });
+        }
+        if (this._particles2d.length > 420) this._particles2d.splice(0, this._particles2d.length - 420);
+        return;
+      }
       const gl = this.gl;
       const prog = this.programs.splat;
-      const col = color || this.pickPaletteColor();
 
       // Inject velocity
       gl.useProgram(prog.program);
@@ -620,6 +741,11 @@
     }
 
     paintObstacle(nx, ny, radius = 0.042, erase = false) {
+      if (this.isFallback2D) {
+        if (erase) this._obstacles2d = [];
+        else this._obstacles2d.push({ x: nx, y: ny, r: radius });
+        return;
+      }
       const gl = this.gl;
       const prog = this.programs.obstacle;
       gl.useProgram(prog.program);
@@ -633,6 +759,10 @@
     }
 
     clearObstacles() {
+      if (this.isFallback2D) {
+        this._obstacles2d = [];
+        return;
+      }
       const gl = this.gl;
       const prog = this.programs.clear;
       gl.useProgram(prog.program);
@@ -643,6 +773,17 @@
     }
 
     clearCanvas() {
+      if (this.isFallback2D) {
+        this._particles2d = [];
+        this.vortices = [];
+        this._obstacles2d = [];
+        if (this.ctx2d) {
+          const [br, bg, bb] = this.world.bg;
+          this.ctx2d.fillStyle = `rgb(${Math.round(br * 255)},${Math.round(bg * 255)},${Math.round(bb * 255)})`;
+          this.ctx2d.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        }
+        return;
+      }
       const gl = this.gl;
       const prog = this.programs.clear;
       gl.useProgram(prog.program);
@@ -659,15 +800,17 @@
     }
 
     triggerShockwave(nx, ny) {
-      const gl = this.gl;
-      const prog = this.programs.shockwave;
-      gl.useProgram(prog.program);
-      gl.uniform1i(prog.uniforms.uVelocity, this.velocity.read.attach(0));
-      gl.uniform1f(prog.uniforms.aspectRatio, this.aspectRatio);
-      gl.uniform2f(prog.uniforms.point, nx, ny);
-      gl.uniform1f(prog.uniforms.strength, 240.0);
-      this._blit(this.velocity.write);
-      this.velocity.swap();
+      if (!this.isFallback2D) {
+        const gl = this.gl;
+        const prog = this.programs.shockwave;
+        gl.useProgram(prog.program);
+        gl.uniform1i(prog.uniforms.uVelocity, this.velocity.read.attach(0));
+        gl.uniform1f(prog.uniforms.aspectRatio, this.aspectRatio);
+        gl.uniform2f(prog.uniforms.point, nx, ny);
+        gl.uniform1f(prog.uniforms.strength, 240.0);
+        this._blit(this.velocity.write);
+        this.velocity.swap();
+      }
 
       // Inject luminous burst ring pigment with outward swirl velocity
       for (let i = 0; i < 8; i++) {
@@ -691,6 +834,10 @@
     }
 
     step(dt) {
+      if (this.isFallback2D) {
+        this._stepFallback2D(dt);
+        return;
+      }
       const gl = this.gl;
       const stepDt = Math.min(0.016, dt);
 
@@ -788,6 +935,12 @@
       this.dye.swap();
 
       // 8. Final 3D Specular Heightfield Display Pass
+      this.renderDisplay();
+    }
+
+    renderDisplay() {
+      if (this.isFallback2D) return;
+      const gl = this.gl;
       const dispP = this.programs.display;
       gl.useProgram(dispP.program);
       gl.uniform2f(dispP.uniforms.texelSize, this.dye.texelSizeX, this.dye.texelSizeY);
@@ -797,6 +950,79 @@
       gl.uniform1f(dispP.uniforms.uSpecular, this.world.specular);
       gl.uniform1i(dispP.uniforms.uLightMode, this.world.lightMode);
       this._blit(null);
+    }
+
+    warmUp(steps = 12) {
+      for (let i = 0; i < steps; i++) {
+        this.step(0.016);
+      }
+      if (!this.isFallback2D && this.gl && !this._verifiedWebGL) {
+        this._verifiedWebGL = true;
+        try {
+          const gl = this.gl;
+          const dw = gl.drawingBufferWidth;
+          const dh = gl.drawingBufferHeight;
+          const px = new Uint8Array(4);
+          const bgSum = Math.round((this.world.bg[0] + this.world.bg[1] + this.world.bg[2]) * 255);
+          let maxDiff = 0;
+          for (let gx = 1; gx <= 4; gx++) {
+            for (let gy = 1; gy <= 3; gy++) {
+              gl.readPixels(Math.floor((dw * gx) / 5), Math.floor((dh * gy) / 4), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+              const diff = Math.abs(px[0] + px[1] + px[2] - bgSum);
+              if (diff > maxDiff) maxDiff = diff;
+            }
+          }
+          if (maxDiff < 14) {
+            this._initFallback2D();
+            for (let i = 0; i < 8; i++) {
+              const a = (i / 8) * Math.PI * 2;
+              this.splat(0.5 + Math.cos(a) * 0.22, 0.5 + Math.sin(a) * 0.22, -Math.sin(a) * 260, Math.cos(a) * 260, this.pickPaletteColor(i), 1.6);
+            }
+            for (let k = 0; k < 10; k++) this._stepFallback2D(0.016);
+          }
+        } catch (_) {
+          // Ignore readPixels restrictions
+        }
+      }
+    }
+
+    _stepFallback2D(dt) {
+      const ctx = this.ctx2d;
+      if (!ctx) return;
+      const w = this.canvas.width;
+      const h = this.canvas.height;
+      const [br, bg, bb] = this.world.bg;
+      const fade = Math.max(0.02, 1.0 - this.dyeDissipation);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = `rgba(${Math.round(br * 255)},${Math.round(bg * 255)},${Math.round(bb * 255)},${fade * 2.2})`;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.globalCompositeOperation = this.world.lightMode === 1 ? "multiply" : "lighter";
+      const next = [];
+      for (let i = 0; i < this._particles2d.length; i++) {
+        const p = this._particles2d[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        const swirl = Math.sin(p.y * 0.008) * 0.14;
+        p.vx = (p.vx + swirl) * 0.985;
+        p.vy = (p.vy - Math.cos(p.x * 0.008) * 0.14) * 0.985;
+        p.life -= dt * 0.45;
+        if (p.life <= 0) continue;
+        const r = p.r * (0.5 + p.life * 0.6);
+        const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+        const cr = Math.round(p.col[0] * 255);
+        const cg = Math.round(p.col[1] * 255);
+        const cb = Math.round(p.col[2] * 255);
+        grad.addColorStop(0, `rgba(${cr},${cg},${cb},${p.life * 0.45})`);
+        grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        next.push(p);
+      }
+      this._particles2d = next;
+      ctx.globalCompositeOperation = "source-over";
     }
   }
 
