@@ -414,7 +414,7 @@
         depth: false,
         stencil: false,
         antialias: false,
-        preserveDrawingBuffer: false,
+        preserveDrawingBuffer: true,
         powerPreference: "high-performance",
       };
 
@@ -955,34 +955,6 @@
     warmUp(steps = 12) {
       for (let i = 0; i < steps; i++) {
         this.step(0.016);
-      }
-      if (!this.isFallback2D && this.gl && !this._verifiedWebGL) {
-        this._verifiedWebGL = true;
-        try {
-          const gl = this.gl;
-          const dw = gl.drawingBufferWidth;
-          const dh = gl.drawingBufferHeight;
-          const px = new Uint8Array(4);
-          const bgSum = Math.round((this.world.bg[0] + this.world.bg[1] + this.world.bg[2]) * 255);
-          let maxDiff = 0;
-          for (let gx = 1; gx <= 4; gx++) {
-            for (let gy = 1; gy <= 3; gy++) {
-              gl.readPixels(Math.floor((dw * gx) / 5), Math.floor((dh * gy) / 4), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-              const diff = Math.abs(px[0] + px[1] + px[2] - bgSum);
-              if (diff > maxDiff) maxDiff = diff;
-            }
-          }
-          if (maxDiff < 14) {
-            this._initFallback2D();
-            for (let i = 0; i < 8; i++) {
-              const a = (i / 8) * Math.PI * 2;
-              this.splat(0.5 + Math.cos(a) * 0.22, 0.5 + Math.sin(a) * 0.22, -Math.sin(a) * 260, Math.cos(a) * 260, this.pickPaletteColor(i), 1.6);
-            }
-            for (let k = 0; k < 10; k++) this._stepFallback2D(0.016);
-          }
-        } catch (_) {
-          // Ignore readPixels restrictions
-        }
       }
     }
 
